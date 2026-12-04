@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "ROADFLOW — Smart City Intersection Control",
+  "description": "Interactive Smart City traffic intersection simulation and real-time signal intelligence platform built with React, TypeScript, and HTML5 Canvas.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }
