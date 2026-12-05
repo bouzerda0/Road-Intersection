@@ -18,5 +18,7 @@ export const SPAWN_COOLDOWN_MS = 500;
 export const MIN_GREEN_TICKS = 60;
 export const BASE_GREEN_TICKS = 180;
 export const MAX_GREEN_TICKS = 360;
+export const YELLOW_TICKS = 45;
+export const RED_AMBER_TICKS = 25;
 export const ALL_RED_TICKS = 30;
 export const CONGESTION_THRESHOLD = 4;

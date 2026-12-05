@@ -9,7 +9,7 @@ import {
   WIN,
 } from '../simulation/config';
 import { sampleRoutePath } from '../simulation/path';
-import type { Direction, Route, Vehicle, WorldState } from '../simulation/types';
+import type { Direction, Pedestrian, Route, Vehicle, WorldState } from '../simulation/types';
 
 export interface RenderOptions {
   theme: 'dark' | 'light';
@@ -35,18 +35,19 @@ export function renderIntersection(
   ctx.save();
   drawBackdrop(ctx, dark);
   drawRoads(ctx, dark);
-  drawIntersectionMarkings(ctx, dark, options.showLaneLabels);
+  drawIntersectionMarkings(ctx, world, dark, options.showLaneLabels);
 
   if (options.showPaths) {
-    drawActiveRoutePaths(ctx, world.vehicles, options.selectedVehicleId);
+    drawActiveRoutePaths(ctx, world, options.selectedVehicleId);
   } else if (options.selectedVehicleId !== null) {
     const selected = world.vehicles.find((v) => v.id === options.selectedVehicleId);
     if (selected) {
-      drawSingleRoutePath(ctx, selected, true);
+      drawSingleRoutePath(ctx, selected, world.config.drivingSide, true);
     }
   }
 
-  drawTrafficLights(ctx, world.lights.green, dark);
+  drawPedestrians(ctx, world.pedestrians, world.lights.pedestrianWalk, dark);
+  drawTrafficLights(ctx, world, dark);
 
   for (const vehicle of world.vehicles) {
     drawVehicle(
@@ -65,7 +66,6 @@ function drawBackdrop(ctx: CanvasRenderingContext2D, dark: boolean): void {
   ctx.fillStyle = dark ? '#070B14' : '#E2E8F0';
   ctx.fillRect(0, 0, WIN, WIN);
 
-  // Subtle engineering grid in non-road quadrants
   ctx.strokeStyle = dark ? 'rgba(148, 163, 184, 0.055)' : 'rgba(15, 23, 42, 0.06)';
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -83,26 +83,21 @@ function drawRoads(ctx: CanvasRenderingContext2D, dark: boolean): void {
   const asphaltColor = dark ? '#111827' : '#334155';
   const boxColor = dark ? '#0F172A' : '#273549';
 
-  // Road shoulders
   ctx.fillStyle = shoulderColor;
   ctx.fillRect(INTER_MIN - 4, 0, ROAD_WIDTH + 8, WIN);
   ctx.fillRect(0, INTER_MIN - 4, WIN, ROAD_WIDTH + 8);
 
-  // Main asphalt
   ctx.fillStyle = asphaltColor;
   ctx.fillRect(INTER_MIN, 0, ROAD_WIDTH, WIN);
   ctx.fillRect(0, INTER_MIN, WIN, ROAD_WIDTH);
 
-  // Central intersection box slightly distinct
   ctx.fillStyle = boxColor;
   ctx.fillRect(INTER_MIN, INTER_MIN, ROAD_WIDTH, ROAD_WIDTH);
 
-  // Hairline boundary around central intersection box
   ctx.strokeStyle = dark ? 'rgba(56, 189, 248, 0.22)' : 'rgba(255, 255, 255, 0.25)';
   ctx.lineWidth = 1;
   ctx.strokeRect(INTER_MIN + 0.5, INTER_MIN + 0.5, ROAD_WIDTH - 1, ROAD_WIDTH - 1);
 
-  // Subtle corner curb arcs at the 4 intersection quadrants
   const curbRadius = 12;
   const corners = [
     { x: INTER_MIN, y: INTER_MIN, sx: -1, sy: -1 },
@@ -122,60 +117,141 @@ function drawRoads(ctx: CanvasRenderingContext2D, dark: boolean): void {
 
 function drawIntersectionMarkings(
   ctx: CanvasRenderingContext2D,
+  world: WorldState,
   dark: boolean,
   showLaneLabels: boolean
 ): void {
   const center = INTER_MIN + LANE_WIDTH;
+  const leftHand = world.config.drivingSide === 'left';
+  const yellowDivider = world.config.centerDividerColor === 'yellow';
 
-  // Dashed center dividers
+  // Center dividers (yellow in US/CA, white in UK/JP/DE/FR/MA/AU)
   ctx.save();
-  ctx.strokeStyle = dark ? 'rgba(250, 204, 21, 0.5)' : 'rgba(250, 204, 21, 0.8)';
+  ctx.strokeStyle = yellowDivider
+    ? dark
+      ? 'rgba(250, 204, 21, 0.58)'
+      : 'rgba(250, 204, 21, 0.88)'
+    : dark
+      ? 'rgba(226, 232, 240, 0.45)'
+      : 'rgba(248, 250, 252, 0.82)';
   ctx.lineWidth = 2;
   ctx.setLineDash([14, 12]);
 
   ctx.beginPath();
-  // North approach/exit
   ctx.moveTo(center, 8);
   ctx.lineTo(center, INTER_MIN - 10);
-  // South approach/exit
   ctx.moveTo(center, INTER_MAX + 10);
   ctx.lineTo(center, WIN - 8);
-  // West approach/exit
   ctx.moveTo(8, center);
   ctx.lineTo(INTER_MIN - 10, center);
-  // East approach/exit
   ctx.moveTo(INTER_MAX + 10, center);
   ctx.lineTo(WIN - 8, center);
   ctx.stroke();
   ctx.restore();
 
-  // Crisp stop lines on incoming lanes
-  ctx.fillStyle = dark ? '#E2E8F0' : '#F8FAFC';
-  // North incoming (x: 354..396, y: 345)
-  ctx.fillRect(INTER_MIN + 4, INTER_MIN - 5, LANE_WIDTH - 8, 4);
-  // South incoming (x: 404..446, y: 451)
-  ctx.fillRect(center + 4, INTER_MAX + 1, LANE_WIDTH - 8, 4);
-  // West incoming (x: 345, y: 404..446)
-  ctx.fillRect(INTER_MIN - 5, center + 4, 4, LANE_WIDTH - 8);
-  // East incoming (x: 451, y: 354..396)
-  ctx.fillRect(INTER_MAX + 1, INTER_MIN + 4, 4, LANE_WIDTH - 8);
+  // Country-styled crosswalks along inner perimeter of the intersection box
+  drawCrosswalks(ctx, world.config.crosswalkStyle, world.lights.pedestrianWalk);
 
-  // Subtle painted lane direction arrows
-  drawLaneArrow(ctx, 375, 290, Math.PI / 2); // North -> Down
-  drawLaneArrow(ctx, 425, 510, -Math.PI / 2); // South -> Up
-  drawLaneArrow(ctx, 290, 425, 0); // West -> Right
-  drawLaneArrow(ctx, 510, 375, Math.PI); // East -> Left
+  // Stop lines on incoming lanes (mirrored for left-hand traffic)
+  ctx.fillStyle = dark ? '#E2E8F0' : '#F8FAFC';
+  if (!leftHand) {
+    ctx.fillRect(INTER_MIN + 4, INTER_MIN - 5, LANE_WIDTH - 8, 4);
+    ctx.fillRect(center + 4, INTER_MAX + 1, LANE_WIDTH - 8, 4);
+    ctx.fillRect(INTER_MIN - 5, center + 4, 4, LANE_WIDTH - 8);
+    ctx.fillRect(INTER_MAX + 1, INTER_MIN + 4, 4, LANE_WIDTH - 8);
+
+    drawLaneArrow(ctx, 375, 290, Math.PI / 2);
+    drawLaneArrow(ctx, 425, 510, -Math.PI / 2);
+    drawLaneArrow(ctx, 290, 425, 0);
+    drawLaneArrow(ctx, 510, 375, Math.PI);
+  } else {
+    // Left-hand incoming lanes: North enters right-half (404..446), South enters left-half (354..396)
+    ctx.fillRect(center + 4, INTER_MIN - 5, LANE_WIDTH - 8, 4);
+    ctx.fillRect(INTER_MIN + 4, INTER_MAX + 1, LANE_WIDTH - 8, 4);
+    ctx.fillRect(INTER_MIN - 5, INTER_MIN + 4, 4, LANE_WIDTH - 8);
+    ctx.fillRect(INTER_MAX + 1, center + 4, 4, LANE_WIDTH - 8);
+
+    drawLaneArrow(ctx, 425, 290, Math.PI / 2);
+    drawLaneArrow(ctx, 375, 510, -Math.PI / 2);
+    drawLaneArrow(ctx, 290, 375, 0);
+    drawLaneArrow(ctx, 510, 425, Math.PI);
+  }
+
+  // Japanese diamond crosswalk warning symbol on approaches
+  if (world.config.crosswalkStyle === 'japanese') {
+    if (!leftHand) {
+      drawApproachDiamond(ctx, 375, 245);
+      drawApproachDiamond(ctx, 425, 555);
+      drawApproachDiamond(ctx, 245, 425);
+      drawApproachDiamond(ctx, 555, 375);
+    } else {
+      drawApproachDiamond(ctx, 425, 245);
+      drawApproachDiamond(ctx, 375, 555);
+      drawApproachDiamond(ctx, 245, 375);
+      drawApproachDiamond(ctx, 555, 425);
+    }
+  }
 
   if (showLaneLabels) {
     ctx.font = '600 11px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = dark ? 'rgba(148, 163, 184, 0.72)' : 'rgba(51, 65, 85, 0.8)';
-    ctx.fillText('NORTH IN', 300, 28);
-    ctx.fillText('SOUTH IN', 500, WIN - 24);
-    ctx.fillText('WEST IN', 46, 480);
-    ctx.fillText('EAST IN', WIN - 46, 320);
+    if (!leftHand) {
+      ctx.fillText('NORTH IN', 300, 28);
+      ctx.fillText('SOUTH IN', 500, WIN - 24);
+      ctx.fillText('WEST IN', 46, 480);
+      ctx.fillText('EAST IN', WIN - 46, 320);
+    } else {
+      ctx.fillText('NORTH IN', 500, 28);
+      ctx.fillText('SOUTH IN', 300, WIN - 24);
+      ctx.fillText('WEST IN', 46, 320);
+      ctx.fillText('EAST IN', WIN - 46, 480);
+    }
   }
+}
+
+function drawCrosswalks(
+  ctx: CanvasRenderingContext2D,
+  style: WorldState['config']['crosswalkStyle'],
+  walkActive: boolean
+): void {
+  ctx.save();
+  ctx.fillStyle = walkActive
+    ? 'rgba(56, 189, 248, 0.36)'
+    : style === 'dashed'
+      ? 'rgba(226, 232, 240, 0.28)'
+      : 'rgba(241, 245, 249, 0.22)';
+
+  const barCount = style === 'continental' ? 5 : 6;
+  const span = ROAD_WIDTH - 12;
+  const step = span / barCount;
+  const barWidth = style === 'continental' ? step * 0.56 : step * 0.48;
+
+  for (let i = 0; i < barCount; i += 1) {
+    const offset = INTER_MIN + 7 + i * step;
+    // North & South crosswalks
+    ctx.fillRect(offset, INTER_MIN + 3, barWidth, 12);
+    ctx.fillRect(offset, INTER_MAX - 15, barWidth, 12);
+    // West & East crosswalks
+    ctx.fillRect(INTER_MIN + 3, offset, 12, barWidth);
+    ctx.fillRect(INTER_MAX - 15, offset, 12, barWidth);
+  }
+  ctx.restore();
+}
+
+function drawApproachDiamond(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(241, 245, 249, 0.25)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 9);
+  ctx.lineTo(x + 6, y);
+  ctx.lineTo(x, y + 9);
+  ctx.lineTo(x - 6, y);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawLaneArrow(
@@ -201,22 +277,73 @@ function drawLaneArrow(
   ctx.restore();
 }
 
+function drawPedestrians(
+  ctx: CanvasRenderingContext2D,
+  pedestrians: Pedestrian[],
+  walkActive: boolean,
+  dark: boolean
+): void {
+  if (pedestrians.length === 0) return;
+
+  // Draw small pedestrian signal indicator in unobstructed top-left margin
+  ctx.save();
+  ctx.fillStyle = walkActive ? '#22C55E' : dark ? 'rgba(249, 115, 22, 0.85)' : 'rgba(234, 88, 12, 0.9)';
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(walkActive ? 'PEDESTRIANS: WALK' : 'PEDESTRIANS: WAIT', 18, 24);
+  ctx.restore();
+
+  for (const ped of pedestrians) {
+    const pos = pedestrianCoords(ped);
+    ctx.save();
+    ctx.fillStyle = ped.state === 'crossing' ? '#38BDF8' : '#94A3B8';
+    ctx.strokeStyle = dark ? '#0F172A' : '#FFFFFF';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function pedestrianCoords(ped: Pedestrian): { x: number; y: number } {
+  const start = INTER_MIN - 8;
+  const end = INTER_MAX + 8;
+  const t = ped.directionSign === 1 ? ped.progress : 1 - ped.progress;
+  const along = start + (end - start) * t;
+  const laneOffset = ((ped.id % 3) - 1) * 3;
+
+  switch (ped.crosswalk) {
+    case 'North':
+      return { x: along, y: INTER_MIN + 9 + laneOffset };
+    case 'South':
+      return { x: along, y: INTER_MAX - 9 + laneOffset };
+    case 'West':
+      return { x: INTER_MIN + 9 + laneOffset, y: along };
+    case 'East':
+      return { x: INTER_MAX - 9 + laneOffset, y: along };
+  }
+}
+
 function drawActiveRoutePaths(
   ctx: CanvasRenderingContext2D,
-  vehicles: Vehicle[],
+  world: WorldState,
   selectedId: number | null
 ): void {
-  for (const v of vehicles) {
-    drawSingleRoutePath(ctx, v, v.id === selectedId);
+  for (const v of world.vehicles) {
+    drawSingleRoutePath(ctx, v, world.config.drivingSide, v.id === selectedId);
   }
 }
 
 function drawSingleRoutePath(
   ctx: CanvasRenderingContext2D,
   vehicle: Vehicle,
+  drivingSide: 'left' | 'right',
   emphasized: boolean
 ): void {
-  const pts = sampleRoutePath(vehicle.direction, vehicle.route);
+  const pts = sampleRoutePath(vehicle.direction, vehicle.route, drivingSide);
   if (pts.length < 2) return;
 
   ctx.save();
@@ -240,52 +367,100 @@ function drawSingleRoutePath(
 
 function drawTrafficLights(
   ctx: CanvasRenderingContext2D,
-  greenDir: Direction | null,
+  world: WorldState,
   dark: boolean
 ): void {
-  const signals: Array<{ dir: Direction; x: number; y: number; labelX: number; labelY: number }> = [
-    { dir: 'North', x: INTER_MIN - 28, y: INTER_MIN - 38, labelX: INTER_MIN - 28, labelY: INTER_MIN - 58 },
-    { dir: 'South', x: INTER_MAX + 28, y: INTER_MAX + 38, labelX: INTER_MAX + 28, labelY: INTER_MAX + 58 },
-    { dir: 'West', x: INTER_MIN - 38, y: INTER_MAX + 28, labelX: INTER_MIN - 58, labelY: INTER_MAX + 28 },
-    { dir: 'East', x: INTER_MAX + 38, y: INTER_MIN - 28, labelX: INTER_MAX + 58, labelY: INTER_MIN - 28 },
-  ];
+  const leftHand = world.config.drivingSide === 'left';
+  const horizontal = world.config.signalMounting === 'horizontal';
+  const greenHex = world.config.greenLightColor === 'cyan' ? '#06B6D4' : '#22C55E';
+  const greenGlow =
+    world.config.greenLightColor === 'cyan'
+      ? 'rgba(6, 182, 212, 0.2)'
+      : 'rgba(34, 197, 94, 0.16)';
+
+  // Position housings near the incoming lane side for each driving rule
+  const signals: Array<{ dir: Direction; x: number; y: number; labelX: number; labelY: number }> =
+    !leftHand
+      ? [
+          { dir: 'North', x: INTER_MIN - 28, y: INTER_MIN - 40, labelX: INTER_MIN - 28, labelY: INTER_MIN - 70 },
+          { dir: 'South', x: INTER_MAX + 28, y: INTER_MAX + 40, labelX: INTER_MAX + 28, labelY: INTER_MAX + 70 },
+          { dir: 'West', x: INTER_MIN - 40, y: INTER_MAX + 28, labelX: INTER_MIN - 72, labelY: INTER_MAX + 28 },
+          { dir: 'East', x: INTER_MAX + 40, y: INTER_MIN - 28, labelX: INTER_MAX + 72, labelY: INTER_MIN - 28 },
+        ]
+      : [
+          { dir: 'North', x: INTER_MAX + 28, y: INTER_MIN - 40, labelX: INTER_MAX + 28, labelY: INTER_MIN - 70 },
+          { dir: 'South', x: INTER_MIN - 28, y: INTER_MAX + 40, labelX: INTER_MIN - 28, labelY: INTER_MAX + 70 },
+          { dir: 'West', x: INTER_MIN - 40, y: INTER_MIN - 28, labelX: INTER_MIN - 72, labelY: INTER_MIN - 28 },
+          { dir: 'East', x: INTER_MAX + 40, y: INTER_MAX + 28, labelX: INTER_MAX + 72, labelY: INTER_MAX + 28 },
+        ];
 
   for (const sig of signals) {
-    const activeGreen = greenDir === sig.dir;
+    const state = world.lights.signals[sig.dir];
+    const redOn = state === 'red' || state === 'red-amber';
+    const amberOn = state === 'yellow' || state === 'red-amber';
+    const greenOn = state === 'green';
 
     ctx.save();
-    // Housing box
     ctx.fillStyle = dark ? '#0F172A' : '#1E293B';
-    ctx.strokeStyle = activeGreen ? 'rgba(34, 197, 94, 0.7)' : 'rgba(239, 68, 68, 0.5)';
+    ctx.strokeStyle = greenOn
+      ? greenHex
+      : amberOn
+        ? '#F59E0B'
+        : 'rgba(239, 68, 68, 0.5)';
     ctx.lineWidth = 1.5;
-    drawRoundedRect(ctx, sig.x - 11, sig.y - 18, 22, 36, 6);
-    ctx.fill();
-    ctx.stroke();
 
-    // Red lamp (top)
-    ctx.beginPath();
-    ctx.arc(sig.x, sig.y - 8, 5.5, 0, Math.PI * 2);
-    ctx.fillStyle = activeGreen ? 'rgba(239, 68, 68, 0.22)' : '#EF4444';
-    ctx.fill();
-
-    // Green lamp (bottom)
-    ctx.beginPath();
-    ctx.arc(sig.x, sig.y + 8, 5.5, 0, Math.PI * 2);
-    ctx.fillStyle = activeGreen ? '#22C55E' : 'rgba(34, 197, 94, 0.2)';
-    ctx.fill();
-
-    if (activeGreen) {
-      ctx.beginPath();
-      ctx.arc(sig.x, sig.y + 8, 12, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(34, 197, 94, 0.16)';
+    if (horizontal) {
+      drawRoundedRect(ctx, sig.x - 23, sig.y - 10, 46, 20, 6);
       ctx.fill();
+      ctx.stroke();
+
+      // Left: Green/Ao, Middle: Amber, Right: Red
+      const positions = [
+        { x: sig.x - 14, y: sig.y, on: greenOn, onColor: greenHex, offColor: 'rgba(34, 197, 94, 0.16)' },
+        { x: sig.x, y: sig.y, on: amberOn, onColor: '#F59E0B', offColor: 'rgba(245, 158, 11, 0.16)' },
+        { x: sig.x + 14, y: sig.y, on: redOn, onColor: '#EF4444', offColor: 'rgba(239, 68, 68, 0.18)' },
+      ];
+      for (const lamp of positions) {
+        ctx.beginPath();
+        ctx.arc(lamp.x, lamp.y, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = lamp.on ? lamp.onColor : lamp.offColor;
+        ctx.fill();
+      }
+      if (greenOn) {
+        ctx.beginPath();
+        ctx.arc(sig.x - 14, sig.y, 11, 0, Math.PI * 2);
+        ctx.fillStyle = greenGlow;
+        ctx.fill();
+      }
+    } else {
+      drawRoundedRect(ctx, sig.x - 10, sig.y - 23, 20, 46, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      // Top: Red, Middle: Amber, Bottom: Green/Ao
+      const positions = [
+        { x: sig.x, y: sig.y - 14, on: redOn, onColor: '#EF4444', offColor: 'rgba(239, 68, 68, 0.18)' },
+        { x: sig.x, y: sig.y, on: amberOn, onColor: '#F59E0B', offColor: 'rgba(245, 158, 11, 0.16)' },
+        { x: sig.x, y: sig.y + 14, on: greenOn, onColor: greenHex, offColor: 'rgba(34, 197, 94, 0.16)' },
+      ];
+      for (const lamp of positions) {
+        ctx.beginPath();
+        ctx.arc(lamp.x, lamp.y, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = lamp.on ? lamp.onColor : lamp.offColor;
+        ctx.fill();
+      }
+      if (greenOn) {
+        ctx.beginPath();
+        ctx.arc(sig.x, sig.y + 14, 11, 0, Math.PI * 2);
+        ctx.fillStyle = greenGlow;
+        ctx.fill();
+      }
     }
 
-    // Accessible text tag
     ctx.font = '700 11px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = activeGreen ? '#22C55E' : dark ? '#CBD5E1' : '#334155';
+    ctx.fillStyle = greenOn ? greenHex : amberOn ? '#F59E0B' : dark ? '#CBD5E1' : '#334155';
     ctx.fillText(sig.dir[0], sig.labelX, sig.labelY);
     ctx.restore();
   }
@@ -331,12 +506,10 @@ function drawVehicle(
     ctx.stroke();
   }
 
-  // Subtle shadow
   ctx.fillStyle = dark ? 'rgba(0, 0, 0, 0.4)' : 'rgba(15, 23, 42, 0.25)';
   drawRoundedRect(ctx, -VEHICLE_LEN / 2 + 1, -VEHICLE_WIDTH / 2 + 2, VEHICLE_LEN, VEHICLE_WIDTH, 5);
   ctx.fill();
 
-  // Chassis
   ctx.fillStyle = palette.fill;
   ctx.strokeStyle = palette.stroke;
   ctx.lineWidth = 1.25;
@@ -344,17 +517,14 @@ function drawVehicle(
   ctx.fill();
   ctx.stroke();
 
-  // Windshield / roof cabin
   ctx.fillStyle = palette.cabin;
   drawRoundedRect(ctx, -4, -VEHICLE_WIDTH / 2 + 4, 11, VEHICLE_WIDTH - 8, 2.5);
   ctx.fill();
 
-  // Headlights (front +X)
   ctx.fillStyle = '#FEF9C3';
   ctx.fillRect(VEHICLE_LEN / 2 - 2.5, -VEHICLE_WIDTH / 2 + 3, 2.5, 4);
   ctx.fillRect(VEHICLE_LEN / 2 - 2.5, VEHICLE_WIDTH / 2 - 7, 2.5, 4);
 
-  // Brake lights (rear -X, brighter when waiting)
   ctx.fillStyle = vehicle.status === 'waiting' ? '#EF4444' : 'rgba(239, 68, 68, 0.45)';
   ctx.fillRect(-VEHICLE_LEN / 2, -VEHICLE_WIDTH / 2 + 3, 2, 4);
   ctx.fillRect(-VEHICLE_LEN / 2, VEHICLE_WIDTH / 2 - 7, 2, 4);
